@@ -1,0 +1,100 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  CLIENT
+}
+
+enum ProjectStatus {
+  PENDING_PAYMENT
+  ON_GOING
+  REVIEW
+  FINISHED
+}
+
+enum PaymentStatus {
+  PENDING
+  VERIFIED
+}
+
+enum AttachmentType {
+  REFERENCE
+  PREVIEW
+  FINAL
+}
+
+model User {
+  id        String    @id @default(cuid())
+  name      String
+  email     String    @unique
+  password  String
+  role      Role      @default(CLIENT)
+  projects  Project[]
+  createdAt DateTime  @default(now())
+}
+
+model Category {
+  id                String    @id @default(cuid())
+  name              String
+  slug              String    @unique
+  defaultMilestones Json      // [{ title: string, percentage: number }]
+  services          Service[]
+}
+
+model Service {
+  id         String    @id @default(cuid())
+  name       String
+  priceMin   Int
+  priceMax   Int
+  categoryId String
+  category   Category  @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  projects   Project[]
+}
+
+model Project {
+  id              String        @id @default(cuid())
+  title           String
+  status          ProjectStatus @default(PENDING_PAYMENT)
+  progress        Int           @default(0)
+  startDate       DateTime
+  dueDate         DateTime
+  agreedPrice     Int?
+  paymentStatus   PaymentStatus @default(PENDING)
+  paymentProofUrl String?
+  brief           Json          // { brandName, description, targetAudience, styles, colors, notes }
+  clientId        String
+  client          User          @relation(fields: [clientId], references: [id])
+  serviceId       String
+  service         Service       @relation(fields: [serviceId], references: [id])
+  milestones      Milestone[]
+  attachments     Attachment[]
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+}
+
+model Milestone {
+  id          String  @id @default(cuid())
+  title       String
+  percentage  Int
+  isCompleted Boolean @default(false)
+  order       Int
+  projectId   String
+  project     Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+}
+
+model Attachment {
+  id        String         @id @default(cuid())
+  name      String
+  url       String
+  type      AttachmentType @default(REFERENCE)
+  projectId String
+  project   Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  createdAt DateTime       @default(now())
+}
