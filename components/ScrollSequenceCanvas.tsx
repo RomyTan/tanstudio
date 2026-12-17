@@ -2,41 +2,75 @@
 
 import { useEffect, useRef, useState } from "react";
 import gsap from "gsap";
-import { ScrollTrigger } from "gsap/ScrollTrigger";
-
-gsap.registerPlugin(ScrollTrigger);
 
 const TOTAL_FRAMES = 360;
+const SCENE_TARGETS = [0, 100, 215, 250, 285, 359, 359] as const;
+const SCENE_X_MOBILE = [0.35, 0, -0.1, -0.1, -0.1, -0.1, -0.1] as const;
 
-const SECTION_RANGES = [
-  { selector: "#section-1", start: 0, end: 175 },
-  { selector: "#section-2", start: 176, end: 215 },
-  { selector: "#section-3", start: 216, end: 285 },
-  { selector: "#section-4", start: 286, end: 359 },
-] as const;
+const WUSH_EASE = "power3.inOut";
+const INTERRUPT_EASE = "power3.out";
+const WUSH_DURATION = 2.5;
+const INTERRUPT_DURATION = 1.6;
+const WHEEL_THROTTLE_MS = 350;
 
 function getFrameSrc(index: number) {
   return `/frames/frame_${String(index).padStart(3, "0")}.webp`;
 }
 
+function getMobileXRatio(frameValue: number): number {
+  const f = Math.max(
+    SCENE_TARGETS[0],
+    Math.min(SCENE_TARGETS[SCENE_TARGETS.length - 1], frameValue)
+  );
+
+  for (let i = 0; i < SCENE_TARGETS.length - 1; i++) {
+    const startFrame = SCENE_TARGETS[i];
+    const endFrame = SCENE_TARGETS[i + 1];
+    const startX = SCENE_X_MOBILE[i] ?? 0;
+    const endX = SCENE_X_MOBILE[i + 1] ?? startX;
+
+    if (f <= startFrame) return startX;
+    if (f <= endFrame) {
+      const span = endFrame - startFrame;
+      if (span <= 0) return endX;
+      const progress = (f - startFrame) / span;
+      return startX + (endX - startX) * progress;
+    }
+  }
+
+  return SCENE_X_MOBILE[SCENE_X_MOBILE.length - 1] ?? 0;
+}
+
 export function ScrollSequenceCanvas() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const imagesRef = useRef<HTMLImageElement[]>([]);
   const playheadRef = useRef({ frame: 0 });
+  const sceneIndexRef = useRef(0);
+  const activeTlRef = useRef<gsap.core.Timeline | null>(null);
+  const goToSceneRef = useRef<((nextIndex: number) => void) | null>(null);
+
+  const lastWheelTimeRef = useRef(0);
+  const lastWheelDirRef = useRef(0);
+  const touchStartYRef = useRef<number | null>(null);
+  const touchSwipedRef = useRef(false);
+
   const [progress, setProgress] = useState(0);
   const [ready, setReady] = useState(false);
+  const [activeScene, setActiveScene] = useState(0);
 
   useEffect(() => {
     let loadedCount = 0;
     const imgs: HTMLImageElement[] = [];
 
-    const drawFrame = (frameIndex: number) => {
+    const drawFrame = (frameValue: number) => {
       const canvas = canvasRef.current;
       if (!canvas) return;
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
 
-      const clamped = Math.max(0, Math.min(TOTAL_FRAMES - 1, Math.round(frameIndex)));
+      const clamped = Math.max(
+        0,
+        Math.min(TOTAL_FRAMES - 1, Math.round(frameValue))
+      );
       const img = imgs[clamped];
       if (!img || !img.complete || img.naturalWidth === 0) return;
 
@@ -45,7 +79,11 @@ export function ScrollSequenceCanvas() {
       const scale = Math.max(cw / img.naturalWidth, ch / img.naturalHeight);
       const dw = img.naturalWidth * scale;
       const dh = img.naturalHeight * scale;
-      const dx = (cw - dw) / 2;
+
+      const isMobile = window.innerWidth < 768;
+      const centerX = (cw - dw) / 2;
+      const offsetX = isMobile ? getMobileXRatio(frameValue) * dw : 0;
+      const dx = centerX + offsetX;
       const dy = (ch - dh) / 2;
 
       ctx.clearRect(0, 0, cw, ch);
@@ -71,16 +109,9 @@ export function ScrollSequenceCanvas() {
 
       const onDone = () => {
         loadedCount += 1;
-        const pct = Math.round((loadedCount / TOTAL_FRAMES) * 100);
-        setProgress(pct);
-
-        if (i === 0) {
-          drawFrame(0);
-        }
-        if (loadedCount === TOTAL_FRAMES) {
-          setReady(true);
-          ScrollTrigger.refresh();
-        }
+        setProgress(Math.round((loadedCount / TOTAL_FRAMES) * 100));
+        if (i === 0) drawFrame(0);
+        if (loadedCount === TOTAL_FRAMES) setReady(true);
       };
 
       img.onload = onDone;
@@ -88,34 +119,198 @@ export function ScrollSequenceCanvas() {
       imgs.push(img);
     }
 
-    imagesRef.current = imgs;
+    const OFFERING_SCENE = 3;
+    gsap.set("#section-4-curtain", { yPercent: 100 });
+    gsap.set(".offering-reveal", { y: 44, opacity: 0 });
+    gsap.set("#section-6-curtain", { yPercent: 100 });
 
-    const gsapCtx = gsap.context(() => {
-      SECTION_RANGES.forEach(({ selector, start, end }) => {
-        gsap.fromTo(
+    const goToScene = (nextIndex: number) => {
+      const clampedIndex = Math.max(
+        0,
+        Math.min(SCENE_TARGETS.length - 1, nextIndex)
+      );
+      if (clampedIndex === sceneIndexRef.current) return;
+
+      const wasAnimating = Boolean(activeTlRef.current?.isActive());
+      activeTlRef.current?.kill();
+
+      sceneIndexRef.current = clampedIndex;
+      setActiveScene(clampedIndex);
+      window.dispatchEvent(
+        new CustomEvent("tanstudio:scenechange", { detail: clampedIndex })
+      );
+
+      const targetSection = document.getElementById(`section-${clampedIndex + 1}`);
+      const targetY = targetSection ? targetSection.offsetTop : 0;
+      const scrollProxy = { y: window.scrollY };
+      const targetFrame = SCENE_TARGETS[clampedIndex];
+      const showCurtain = clampedIndex === SCENE_TARGETS.length - 1 ? 0 : 100;
+      const offeringCurtainY =
+        clampedIndex < OFFERING_SCENE
+          ? 100
+          : clampedIndex === OFFERING_SCENE
+          ? 0
+          : -100;
+
+      const duration = wasAnimating ? INTERRUPT_DURATION : WUSH_DURATION;
+      const ease = wasAnimating ? INTERRUPT_EASE : WUSH_EASE;
+
+      const tl = gsap.timeline();
+
+      tl.to(
+        scrollProxy,
+        {
+          y: targetY,
+          duration,
+          ease,
+          onUpdate: () => window.scrollTo(0, scrollProxy.y),
+        },
+        0
+      )
+        .to(
           playheadRef.current,
-          { frame: start },
           {
-            frame: end,
-            ease: "none",
-            immediateRender: false,
+            frame: targetFrame,
+            duration,
+            ease,
             onUpdate: () => drawFrame(playheadRef.current.frame),
-            scrollTrigger: {
-              trigger: selector,
-              start: "top top",
-              end: "bottom top",
-              scrub: 0.4,
-            },
-          }
+          },
+          0
+        )
+        .to(
+          "#section-6-curtain",
+          {
+            yPercent: showCurtain,
+            duration,
+            ease,
+          },
+          0
         );
-      });
-    });
+
+      const currentOfferingY = Number(
+        gsap.getProperty("#section-4-curtain", "yPercent")
+      );
+      const isSkippingOverOffering =
+        clampedIndex !== OFFERING_SCENE && Math.abs(currentOfferingY) >= 99;
+
+      if (isSkippingOverOffering) {
+        gsap.set("#section-4-curtain", { yPercent: offeringCurtainY });
+        gsap.set(".offering-reveal", { y: 44, opacity: 0 });
+      } else {
+        tl.to(
+          "#section-4-curtain",
+          {
+            yPercent: offeringCurtainY,
+            duration,
+            ease,
+            onComplete: () => {
+              if (sceneIndexRef.current !== OFFERING_SCENE) {
+                gsap.set(".offering-reveal", { y: 44, opacity: 0 });
+              }
+            },
+          },
+          0
+        );
+
+        if (clampedIndex === OFFERING_SCENE) {
+          tl.to(
+            ".offering-reveal",
+            {
+              y: 0,
+              opacity: 1,
+              duration: Math.min(0.9, duration * 0.5),
+              stagger: 0.1,
+              ease: "power3.out",
+            },
+            duration * 0.28
+          );
+        }
+      }
+
+      activeTlRef.current = tl;
+    };
+
+    goToSceneRef.current = goToScene;
+
+    const onGotoEvent = (e: Event) => {
+      const custom = e as CustomEvent<number>;
+      if (typeof custom.detail === "number") {
+        goToScene(custom.detail);
+      }
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      if (Math.abs(e.deltaY) < 12) return;
+
+      const dir = e.deltaY > 0 ? 1 : -1;
+      const now = performance.now();
+
+      // Throttle singkat hanya untuk arah sama agar satu flick tidak loncat banyak scene
+      if (
+        dir === lastWheelDirRef.current &&
+        now - lastWheelTimeRef.current < WHEEL_THROTTLE_MS
+      ) {
+        return;
+      }
+
+      lastWheelTimeRef.current = now;
+      lastWheelDirRef.current = dir;
+      goToScene(sceneIndexRef.current + dir);
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      touchStartYRef.current = e.touches[0]?.clientY ?? null;
+      touchSwipedRef.current = false;
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      e.preventDefault();
+      if (touchStartYRef.current === null || touchSwipedRef.current) return;
+      const currentY = e.touches[0]?.clientY ?? touchStartYRef.current;
+      const diffY = touchStartYRef.current - currentY;
+      if (Math.abs(diffY) > 45) {
+        touchSwipedRef.current = true;
+        goToScene(sceneIndexRef.current + (diffY > 0 ? 1 : -1));
+      }
+    };
+
+    const onTouchEnd = () => {
+      touchStartYRef.current = null;
+      touchSwipedRef.current = false;
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "ArrowDown" || e.key === "PageDown") {
+        e.preventDefault();
+        goToScene(sceneIndexRef.current + 1);
+      } else if (e.key === "ArrowUp" || e.key === "PageUp") {
+        e.preventDefault();
+        goToScene(sceneIndexRef.current - 1);
+      }
+    };
+
+    window.addEventListener("tanstudio:goto", onGotoEvent);
+    window.addEventListener("wheel", onWheel, { passive: false });
+    window.addEventListener("touchstart", onTouchStart, { passive: true });
+    window.addEventListener("touchmove", onTouchMove, { passive: false });
+    window.addEventListener("touchend", onTouchEnd, { passive: true });
+    window.addEventListener("keydown", onKeyDown);
 
     return () => {
+      goToSceneRef.current = null;
+      activeTlRef.current?.kill();
+      window.removeEventListener("tanstudio:goto", onGotoEvent);
       window.removeEventListener("resize", handleResize);
-      gsapCtx.revert();
+      window.removeEventListener("wheel", onWheel);
+      window.removeEventListener("touchstart", onTouchStart);
+      window.removeEventListener("touchmove", onTouchMove);
+      window.removeEventListener("touchend", onTouchEnd);
+      window.removeEventListener("keydown", onKeyDown);
     };
   }, []);
+
+  const isLastScene = activeScene >= SCENE_TARGETS.length - 1;
 
   return (
     <>
@@ -123,6 +318,37 @@ export function ScrollSequenceCanvas() {
         <canvas ref={canvasRef} className="w-full h-full block" />
         <div className="absolute inset-0 bg-[#191919]/45" />
       </div>
+
+      {ready && (
+        <button
+          type="button"
+          aria-label={
+            isLastScene
+              ? "Kembali ke section awal"
+              : "Pindah ke section berikutnya"
+          }
+          onClick={() =>
+            goToSceneRef.current?.(isLastScene ? 0 : activeScene + 1)
+          }
+          className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 w-11 h-11 rounded-full bg-transparent text-[#E6E6E6]/80 hover:text-[#E6E6E6] hover:bg-white/5 flex items-center justify-center transition-colors cursor-pointer"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={1.75}
+            className={`w-6 h-6 transition-transform duration-300 ${
+              isLastScene ? "rotate-180" : "rotate-0"
+            }`}
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              d="M6 9l6 6 6-6"
+            />
+          </svg>
+        </button>
+      )}
 
       {!ready && (
         <div className="fixed inset-0 z-50 bg-[#191919] text-[#E6E6E6] flex flex-col items-center justify-center gap-3 px-6">
