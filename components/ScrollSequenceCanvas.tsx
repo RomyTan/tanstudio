@@ -3,15 +3,20 @@
 import { useEffect, useRef, useState } from "react";
 import gsap from "gsap";
 
-const TOTAL_FRAMES = 360;
-const SCENE_TARGETS = [0, 100, 215, 250, 285, 359, 359] as const;
+const TOTAL_FRAMES = 443;
+const SCENE_TARGETS = [0, 80, 191, 301, 377, 442, 442] as const;
 const SCENE_X_MOBILE = [0.35, 0, -0.1, -0.1, -0.1, -0.1, -0.1] as const;
+
+const AUTOPLAY_START_INDEX = 2;
+const AUTOPLAY_END_INDEX = 3;
+const AUTOPLAY_BASE_DURATION = 10;
 
 const WUSH_EASE = "power3.inOut";
 const INTERRUPT_EASE = "power3.out";
 const WUSH_DURATION = 2.5;
 const INTERRUPT_DURATION = 1.6;
 const WHEEL_THROTTLE_MS = 350;
+
 
 function getFrameSrc(index: number) {
   return `/frames/frame_${String(index).padStart(3, "0")}.webp`;
@@ -134,21 +139,31 @@ export function ScrollSequenceCanvas() {
       const wasAnimating = Boolean(activeTlRef.current?.isActive());
       activeTlRef.current?.kill();
 
-      sceneIndexRef.current = clampedIndex;
-      setActiveScene(clampedIndex);
+      const shouldAutoplayAfter191 = clampedIndex === AUTOPLAY_START_INDEX;
+      const sectionIndexForScroll = shouldAutoplayAfter191
+        ? AUTOPLAY_START_INDEX
+        : clampedIndex;
+
+      sceneIndexRef.current = sectionIndexForScroll;
+      setActiveScene(sectionIndexForScroll);
       window.dispatchEvent(
-        new CustomEvent("tanstudio:scenechange", { detail: clampedIndex })
+        new CustomEvent("tanstudio:scenechange", {
+          detail: sectionIndexForScroll,
+        })
       );
 
-      const targetSection = document.getElementById(`section-${clampedIndex + 1}`);
+      const targetSection = document.getElementById(
+        `section-${sectionIndexForScroll + 1}`
+      );
       const targetY = targetSection ? targetSection.offsetTop : 0;
       const scrollProxy = { y: window.scrollY };
       const targetFrame = SCENE_TARGETS[clampedIndex];
-      const showCurtain = clampedIndex === SCENE_TARGETS.length - 1 ? 0 : 100;
+      const showCurtain =
+        sectionIndexForScroll === SCENE_TARGETS.length - 1 ? 0 : 100;
       const offeringCurtainY =
-        clampedIndex < OFFERING_SCENE
+        sectionIndexForScroll < OFFERING_SCENE
           ? 100
-          : clampedIndex === OFFERING_SCENE
+          : sectionIndexForScroll === OFFERING_SCENE
           ? 0
           : -100;
 
@@ -191,7 +206,8 @@ export function ScrollSequenceCanvas() {
         gsap.getProperty("#section-4-curtain", "yPercent")
       );
       const isSkippingOverOffering =
-        clampedIndex !== OFFERING_SCENE && Math.abs(currentOfferingY) >= 99;
+        sectionIndexForScroll !== OFFERING_SCENE &&
+        Math.abs(currentOfferingY) >= 99;
 
       if (isSkippingOverOffering) {
         gsap.set("#section-4-curtain", { yPercent: offeringCurtainY });
@@ -212,7 +228,7 @@ export function ScrollSequenceCanvas() {
           0
         );
 
-        if (clampedIndex === OFFERING_SCENE) {
+        if (sectionIndexForScroll === OFFERING_SCENE) {
           tl.to(
             ".offering-reveal",
             {
@@ -225,6 +241,21 @@ export function ScrollSequenceCanvas() {
             duration * 0.28
           );
         }
+      }
+
+      if (shouldAutoplayAfter191) {
+        const startFrame = SCENE_TARGETS[AUTOPLAY_START_INDEX];
+        const endFrame = SCENE_TARGETS[AUTOPLAY_END_INDEX];
+        const spanFrames = Math.max(1, endFrame - startFrame);
+        const autoplayDuration =
+          (spanFrames / TOTAL_FRAMES) * AUTOPLAY_BASE_DURATION;
+
+        tl.to(playheadRef.current, {
+          frame: endFrame,
+          duration: autoplayDuration,
+          ease: "none",
+          onUpdate: () => drawFrame(playheadRef.current.frame),
+        });
       }
 
       activeTlRef.current = tl;
